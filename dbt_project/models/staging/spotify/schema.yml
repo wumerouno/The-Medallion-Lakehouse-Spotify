@@ -1,0 +1,23 @@
+version: 2
+
+models:
+  - name: stg_spotify_tracks
+    description: "Staged Spotify track data containing nested artists list and album struct fields."
+    columns:
+      - name: track_id
+        description: "Primary key. Unique Track ID."
+        tests:
+          - unique
+          - not_null
+      - name: track_name
+        description: "The name of the track."
+        tests:
+          - not_null
+      - name: duration_ms
+        description: "The duration of the track in milliseconds."
+        tests:
+          - not_null
+      - name: popularity
+        description: "Popularity score from 0 to 100."
+        tests:
+          - not_null

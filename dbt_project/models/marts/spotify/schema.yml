@@ -1,0 +1,104 @@
+version: 2
+
+models:
+  - name: dim_tracks
+    description: "Dimension table representing unique Spotify tracks and their album details."
+    columns:
+      - name: track_key
+        description: "Primary key. MD5 surrogate key of track_id."
+        tests:
+          - unique
+          - not_null
+      - name: track_id
+        description: "Natural key. Unique Spotify Track ID."
+        tests:
+          - unique
+          - not_null
+
+  - name: dim_artists
+    description: "Dimension table representing unique artists."
+    columns:
+      - name: artist_key
+        description: "Primary key. MD5 surrogate key of artist_id."
+        tests:
+          - unique
+          - not_null
+      - name: artist_id
+        description: "Natural key. Unique Artist ID."
+        tests:
+          - unique
+          - not_null
+
+  - name: dim_genres
+    description: "Dimension table representing unique genres."
+    columns:
+      - name: genre_key
+        description: "Primary key. MD5 surrogate key of genre_name."
+        tests:
+          - unique
+          - not_null
+      - name: genre_name
+        description: "Natural key. Name of the genre."
+        tests:
+          - unique
+          - not_null
+
+  - name: bridge_track_artists
+    description: "Many-to-many bridge table linking tracks and artists."
+    columns:
+      - name: track_key
+        description: "Foreign key linking to dim_tracks."
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_tracks')
+              field: track_key
+      - name: artist_key
+        description: "Foreign key linking to dim_artists."
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_artists')
+              field: artist_key
+      - name: artist_order
+        description: "Ordinal position of the artist in the track credit list."
+        tests:
+          - not_null
+
+  - name: bridge_artist_genres
+    description: "Many-to-many bridge table linking artists and genres."
+    columns:
+      - name: artist_key
+        description: "Foreign key linking to dim_artists."
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_artists')
+              field: artist_key
+      - name: genre_key
+        description: "Foreign key linking to dim_genres."
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_genres')
+              field: genre_key
+
+  - name: fact_track_popularity
+    description: "Fact table recording historical popularity metrics for tracks."
+    columns:
+      - name: fact_popularity_key
+        description: "Primary key. Unique hash of track_id and ingestion_timestamp."
+        tests:
+          - unique
+          - not_null
+      - name: track_key
+        description: "Foreign key linking to dim_tracks."
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_tracks')
+              field: track_key
+      - name: popularity
+        description: "Popularity metric score."
+        tests:
+          - not_null

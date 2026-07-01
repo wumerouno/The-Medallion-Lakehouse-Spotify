@@ -1,0 +1,9 @@
+version: 2
+
+sources:
+  - name: silver_spotify
+    schema: main
+    meta:
+      external_location: "data/silver/spotify/tracks.parquet"
+    tables:
+      - name: tracks
