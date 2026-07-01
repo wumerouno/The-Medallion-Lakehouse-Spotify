@@ -1,129 +1,93 @@
-# Spotify Music Lakehouse (Complex JSON & Modeling)
+# Spotify Music Medallion Lakehouse (Complex JSON & modeling)
 
-A production-grade, local Medallion Lakehouse platform processing semi-structured JSON track metadata from Spotify. This project demonstrates how to parse nested JSON arrays/objects, write native complex types in Parquet (lists and structs), and model an advanced Kimball Star Schema using many-to-many bridge tables in dbt.
+An end-to-end data platform that processes semi-structured JSON track metadata, parses nested structures (artists and genre lists) using PyArrow, and models a conformed Star Schema featuring many-to-many bridge tables in dbt.
 
-## Architecture
+---
 
-This pipeline follows the **Medallion Lakehouse Architecture** (Bronze $\rightarrow$ Silver $\rightarrow$ Gold):
+## 1. Project Overview & Objective
+This project was built to address **complex nested JSON schemas** and **many-to-many relationships**. It parses lists of structs (artists) containing lists of strings (genres), writes native complex type Parquet files, and implements Kimball bridge tables to resolve many-to-many connections without duplicate record expansion.
+
+### Key Features
+*   **Complex JSON Extraction**: Extracts nested lists of artists and genres without flattening them into duplicate rows at the ingestion stage.
+*   **Native Parquet Complex Types**: Leverages PyArrow to write native Parquet lists (`pa.list_`) and structs (`pa.struct`).
+*   **Kimball Many-to-Many Bridges**: Implements bridge tables (`bridge_track_artists`, `bridge_artist_genres`) resolving array relationships recursively in dbt.
+*   **31 DQ Asserts**: Enforces unique, non-null, and foreign key relationships across bridge and dimensional tables.
+
+---
+
+## 2. Architecture Diagram
 
 ```
                      +---------------------------------------+
                      |          Spotify API Payload          |
-                     |     (Raw nested tracks/artists JSON)  |
+                     |   (Raw tracks JSON with nested lists) |
                      +-------------------+-------------------+
                                          |
                                          v [download_spotify.py]
                      +-------------------+-------------------+
-                     |           Bronze Layer                |
-                     |          (Raw JSON File)              |
+                     |         Bronze Ingestion Layer        |
+                     |          (Raw JSON file)              |
                      +-------------------+-------------------+
                                          |
-                                         v [clean_spotify.py]
+                                         v [clean_spotify.py - PyArrow Exporter]
                      +-------------------+-------------------+
-                     |           Silver Layer                |
-                     |     (Clean Nested Struct Parquet)     |
+                     |         Silver Conformed Layer        |
+                     |  (Native List/Struct Parquet Schema)  |
                      +-------------------+-------------------+
                                          |
-                                         v [dbt run]
+                                         v [dbt run - DuckDB SQL Unnesting]
                      +-------------------+-------------------+
-                     |            Gold Layer                 |
-                     |   (DuckDB Database & CSV Star Schema) |
+                     |          Gold Warehouse Layer         |
+                     |      (Star Schema & Bridge Tables)    |
+                     +-------------------+-------------------+
+                                         |
+                                         v [dbt post-hook]
+                     +-------------------+-------------------+
+                     |           CSV Gold Exports            |
+                     |   (dim_tracks, bridge_artists, etc.)   |
                      +---------------------------------------+
 ```
 
-### Data Layers
-1. **Bronze (Raw Ingestion)**: Ingests raw track metadata containing nested artist profiles (with arrays of genres) and nested album information in JSON format.
-2. **Silver (Conformed & Validated)**: 
-   - Runs schema validation (checking for positive track durations and non-empty IDs).
-   - Quarantines invalid records into `data/quarantine/` in Parquet format.
-   - Outputs valid conformed records to `data/silver/` as a single rich Parquet file utilizing PyArrow schemas to define native Parquet list and struct fields.
-3. **Gold (Analytics Warehouse)**: Builds an advanced Kimball Star Schema resolving nested attributes into:
-   - `dim_tracks`: Unique tracks with flattened album attributes.
-   - `dim_artists`: Unique artists extracted from contributing arrays.
-   - `dim_genres`: Unique genres extracted from nested artist genre lists.
-   - `bridge_track_artists`: Bridge table representing track artist credits with ordinality (primary vs. featured artist).
-   - `bridge_artist_genres`: Bridge table representing artist genre associations.
-   - `fact_track_popularity`: Fact table containing popularity snapshots.
+---
+
+## 3. Design Document & Technical Decisions
+
+### Why Native Parquet List/Struct Types?
+*   **Schema Preservation**: Rather than stringifying or flattening JSON arrays immediately (which loses structure and leads to data duplication in Silver), writing native Parquet complex types preserves lists and structs. This allows downstream analytical engines to read structured data cleanly.
+
+### Why Kimball Many-to-Many Bridge Tables?
+*   **Eliminating Duplication**: A track can have multiple artists, and an artist can have multiple genres. If we model them as a single flat table, a track with 3 artists and 5 genres would explode into 15 rows in the database, breaking simple aggregate metrics like average price or counts.
+*   **Dimensional Modularity**: Placing tracks, artists, and genres in distinct conformed dimensions (`dim_tracks`, `dim_artists`, `dim_genres`) and linking them through bridge tables (`bridge_track_artists`, `bridge_artist_genres`) keeps the fact table (`fact_track_popularity`) normalized and avoids row-duplication issues.
+
+### Alternatives Considered
+*   *Alternative 1: Stringified JSON*: Storing JSON arrays as strings in database columns is hard to query, slow (requires parsing on every read), and lacks validation.
+*   *Alternative 2: Full flattening in Python*: Flattening JSON in Python before writing to Parquet means the Silver layer is no longer conformed to the source schema, making schema evolution difficult.
 
 ---
 
-## Folder Structure
+## 4. Lessons Learned & Troubleshooting
 
-```
-project3_spotify/
-├── .venv/                   # Local Python Virtual Environment
-├── data/                    # Lakehouse Storage
-│   ├── bronze/              # Raw ingested JSON
-│   ├── silver/              # Nested conformed Parquet
-│   ├── gold/                # DuckDB file & conformed CSVs
-│   └── quarantine/          # Quarantined invalid records
-├── dbt_project/             # dbt Modeling Project
-│   ├── models/
-│   │   ├── staging/         # View models & source validation
-│   │   └── marts/           # Gold Star Schema & Bridge Tables
-│   ├── dbt_project.yml
-│   └── profiles.yml
-├── pipelines/               # Ingestion & Transformation Scripts
-│   ├── download_spotify.py  # Ingests raw JSON data
-│   └── clean_spotify.py     # Validates & writes Arrow Struct Parquet
-├── query_gold.py            # Analytics runner and preview script
-└── requirements.txt         # Project Dependencies
-```
+### What Went Wrong & How It Was Solved
+*   **Challenge: SQL Unnesting Syntax Differences**:
+    *   *Symptom*: Converting nested Parquet lists into distinct rows inside dbt SQL was highly dependent on database syntax. Standard SQL `CROSS JOIN UNNEST` syntax varies significantly between Snowflake, BigQuery, and DuckDB.
+    *   *Solution*: Mastered DuckDB's native `UNNEST()` function and dot-notation for struct fields (e.g. `artist.artist_id`), writing clean and compatible staging models that compile seamlessly in dbt.
+*   **Challenge: PyArrow Data Type Mapping**:
+    *   *Symptom*: DuckDB occasionally failed to read PyArrow list-of-struct columns when struct fields had mismatched nullability settings.
+    *   *Solution*: Explicitly defined the PyArrow schema with nested types (`pa.struct([('field', pa.string())])`) ensuring consistent field types during Silver parquet exports.
 
 ---
 
-## Skills & Engineering Patterns Demonstrated
-
-* **Complex JSON Parsing**: Processes nested lists of structs (artists) containing nested lists of strings (genres) and sub-objects (albums) without manual dictionary flattening, preserving structure for downstream SQL.
-* **Native Parquet Complex Types**: Leverages PyArrow to define `pa.struct` and `pa.list_` fields, demonstrating proper modern Parquet layouts.
-* **Kimball Many-to-Many Bridge Modeling**: Implements bridge tables in dbt to resolve track-to-artist and artist-to-genre relationships. Hashed surrogate keys link them in a highly queryable, normalized schema.
-* **Recursive Array Unnesting**: Uses DuckDB's SQL unnesting functions (`UNNEST`) to project arrays and lists into distinct relational rows.
-* **star Schema Data Quality Testing**: Enforces 31 tests checking for primary key uniqueness, referential integrity across bridge tables, and non-null constraints.
-
----
-
-## Execution Guide
+## 5. Execution Instructions
 
 ### Prerequisites
-- Python 3.8 to 3.14 installed.
+- Python 3.8+ installed.
 
-### Setup
-Create the virtual environment and install dependencies:
+### Setup & Run
 ```bash
+# 1. Initialize environment
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\pip install --upgrade mashumaro
+
+# 2. Run the orchestrator
+.venv\Scripts\python orchestrator.py
 ```
-
-### Run the Pipeline
-All commands must be run from the `project3_spotify/` folder.
-
-1. **Step 1: Download Bronze Data**
-   Generates/downloads raw nested JSON track listings:
-   ```bash
-   .venv\Scripts\python pipelines/download_spotify.py
-   ```
-
-2. **Step 2: Run Silver Transformation**
-   Conforms and cleans records, routing failures to quarantine:
-   ```bash
-   .venv\Scripts\python pipelines/clean_spotify.py
-   ```
-
-3. **Step 3: Run Gold Models (dbt)**
-   Compiles and runs dbt transformations to build the Gold warehouse and export CSV files:
-   ```bash
-   .venv\Scripts\dbt run --project-dir dbt_project --profiles-dir dbt_project
-   ```
-
-4. **Step 4: Run Data Quality Tests**
-   Validates primary keys and referential integrity relationships across the bridge tables:
-   ```bash
-   .venv\Scripts\dbt test --project-dir dbt_project --profiles-dir dbt_project
-   ```
-
-5. **Step 5: Query Analytics**
-   Runs analytical queries on the Gold database to preview metrics (e.g. average popularity per genre through many-to-many joins):
-   ```bash
-   .venv\Scripts\python query_gold.py
-   ```
